@@ -1,0 +1,149 @@
+name: Actualizar noticias
+
+# Repo público: la configuración (medios y términos) y los datos NO están en el
+# repo. La configuración llega por el secret MONITOREO_YAML; los datos se leen
+# del sitio publicado, se actualizan y se vuelven a publicar directo en
+# Cloudflare. Los registros del scraper no se muestran (los logs de Actions de un
+# repo público los puede ver cualquiera).
+#
+# Secrets necesarios (Settings → Secrets and variables → Actions):
+#   MONITOREO_YAML         contenido completo de config/monitoreo.yaml
+#   SITIO_URL              URL del sitio publicado, sin barra final
+#   CLOUDFLARE_API_TOKEN   token de Cloudflare con permiso "Edit Cloudflare Workers"
+#   CLOUDFLARE_ACCOUNT_ID  id de la cuenta de Cloudflare
+# Opcionales:
+#   PUSH_WORKER_URL, PUSH_EMIT_KEY              avisos push inmediatos
+#   CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET si el sitio queda detrás de Cloudflare Access
+
+on:
+  # El ritmo lo marca el Worker de avisos (workflow_dispatch cada ~15 min).
+  # Este schedule queda como respaldo por si el Worker está caído.
+  schedule:
+    - cron: "27 * * * *"
+  workflow_dispatch:
+    inputs:
+      desde_cero:
+        description: "Arrancar sin historial (solo la primera vez)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "scraper/**"
+      - "docs/**"
+      - ".github/workflows/**"
+      - "wrangler.jsonc"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actualizar-noticias
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scraper/requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Instalar dependencias
+        working-directory: scraper
+        run: pip install -q -r requirements.txt
+
+      - name: Cargar configuración privada
+        env:
+          MONITOREO_YAML: ${{ secrets.MONITOREO_YAML }}
+        run: |
+          if [ -z "$MONITOREO_YAML" ]; then
+            echo "Falta el secret MONITOREO_YAML."
+            exit 1
+          fi
+          mkdir -p scraper/config
+          printf '%s\n' "$MONITOREO_YAML" > scraper/config/monitoreo.yaml
+
+      - name: Traer las noticias ya publicadas
+        if: ${{ !inputs.desde_cero }}
+        env:
+          SITIO_URL: ${{ secrets.SITIO_URL }}
+          CF_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          if [ -z "$SITIO_URL" ]; then
+            echo "Falta el secret SITIO_URL."
+            exit 1
+          fi
+          base="${SITIO_URL%/}"
+          hdr=()
+          if [ -n "$CF_ID" ] && [ -n "$CF_SECRET" ]; then
+            hdr=(-H "CF-Access-Client-Id: $CF_ID" -H "CF-Access-Client-Secret: $CF_SECRET")
+          fi
+          mkdir -p docs/data
+          # Sin el historial actual NO se publica nada: se perderían las notas viejas.
+          if ! curl -fsS --retry 3 "${hdr[@]}" -o docs/data/notas.json "$base/data/notas.json" 2>/dev/null; then
+            echo "No se pudo leer el notas.json publicado. Se cancela para no perder el historial."
+            exit 1
+          fi
+          if ! python -c "import json,sys; d=json.load(open('docs/data/notas.json',encoding='utf-8')); sys.exit(0 if isinstance(d,list) else 1)" 2>/dev/null; then
+            echo "El notas.json publicado no es válido. Se cancela para no perder el historial."
+            exit 1
+          fi
+          curl -fsS --retry 3 "${hdr[@]}" -o docs/data/estado.json "$base/data/estado.json" 2>/dev/null || echo '{}' > docs/data/estado.json
+          echo "Historial leído."
+
+      - name: Generar noticias
+        working-directory: scraper
+        run: |
+          mkdir -p ../docs/data
+          if ! python -m monitoreo.build > "$RUNNER_TEMP/build.log" 2>&1; then
+            echo "El scraper falló. (El detalle no se muestra porque el repo es público.)"
+            exit 1
+          fi
+          python - <<'EOF'
+          import json
+          e = json.load(open("../docs/data/estado.json", encoding="utf-8"))
+          fs = e.get("fuentes", [])
+          err = sum(1 for f in fs if f.get("estado") == "error")
+          print(f"Notas: {e.get('total_notas')} | nuevas: {e.get('nuevas_ultima_corrida')} | fuentes: {len(fs)} | con error: {err}")
+          EOF
+
+      - name: Publicar en Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if ! npx --yes wrangler@4 deploy > "$RUNNER_TEMP/deploy.log" 2>&1; then
+            echo "Falló la publicación en Cloudflare:"
+            grep -iE "error|✘" "$RUNNER_TEMP/deploy.log" | grep -viE "https?://" | head -20
+            exit 1
+          fi
+          echo "Publicado."
+
+      - name: Avisar (push)
+        env:
+          PUSH_WORKER_URL: ${{ secrets.PUSH_WORKER_URL }}
+          PUSH_EMIT_KEY: ${{ secrets.PUSH_EMIT_KEY }}
+        run: |
+          NUEVAS=$(python -c "import json; print(json.load(open('docs/data/estado.json',encoding='utf-8')).get('nuevas_ultima_corrida', 0))" 2>/dev/null || echo 0)
+          IDS=$(python -c "import json; print(json.dumps(json.load(open('docs/data/estado.json',encoding='utf-8')).get('ids_nuevos', [])))" 2>/dev/null || echo "[]")
+          if [ "${NUEVAS:-0}" -gt 0 ] && [ -n "$PUSH_WORKER_URL" ] && [ -n "$PUSH_EMIT_KEY" ]; then
+            curl -fsS -o /dev/null -X POST "${PUSH_WORKER_URL%/}/emitir" \
+              -H "X-Clave: $PUSH_EMIT_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"cantidad\": $NUEVAS, \"ids\": $IDS}" \
+              && echo "Push emitido." \
+              || echo "Aviso: el push no respondió (no es crítico, el cron reintenta)."
+          else
+            echo "Sin notas nuevas para avisar."
+          fi
