@@ -372,7 +372,6 @@
   </div>
 </div>
 
-<script src="./clave.js"></script>
 <script src="./push-config.js"></script>
 <script>
 (function () {
@@ -381,6 +380,7 @@
   var MESES = ["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
   var NOTAS = [], ESTADO = { fuentes: [], generado: null, intervalo_min: 20 };
   var ULTIMO = { verificacion: null, ahora: null, notas: null };
+  var SESION_VENCIDA = false;
   var filtro = { q:"", nivel:"todos", dias:7, medios:null };
   var esIOS = /iphone|ipad|ipod/i.test((navigator.userAgent || "")) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -448,13 +448,8 @@
   function notaPorId(id){ return NOTAS.find(function(n){ return n.id === id; }); }
 
   // ---------- login ----------
-  // Lista de hashes válidos: sha256("<SALT>|<usuario>|<contraseña>").
-  // Compatibilidad: si todavía existe el CLAVE_HASH viejo (clave sola), se acepta.
-  var HASHES = (window.CLAVE_HASHES || (window.CLAVE_HASH ? [window.CLAVE_HASH] : []))
-    .map(function(h){ return String(h).trim().toLowerCase(); })
-    .filter(Boolean);
-  function hashConocido(h){ return !!h && HASHES.indexOf(String(h).toLowerCase()) >= 0; }
-
+  // El usuario y la contraseña los valida el servidor (/api/login), que deja una
+  // cookie de sesión. Sin esa sesión, el servidor no entrega las noticias.
   function mostrarLogin(){
     document.getElementById("app").hidden = true;
     document.getElementById("login").hidden = false;
@@ -466,20 +461,27 @@
     var usuario = (document.getElementById("usuario").value || "").trim().toLowerCase();
     var val = document.getElementById("clave").value;
     try {
-      var h = await sha256(SALT + "|" + usuario + "|" + val);
-      if (hashConocido(h)) {
-        try { localStorage.setItem("mp_ok", h); localStorage.setItem("mp_usuario", usuario); } catch(e){}
+      var r = await fetch("./api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ usuario: usuario, clave: val }),
+        credentials: "same-origin"
+      });
+      if (r.ok) {
+        try { localStorage.removeItem("mp_ok"); localStorage.setItem("mp_usuario", usuario); } catch(e){}
+        document.getElementById("clave").value = "";
         await arrancarPanel(); return;
       }
       err.textContent = "Usuario o contraseña incorrectos.";
-    } catch(e){ err.textContent = "Este navegador no puede validar el acceso (probá con HTTPS)."; }
+    } catch(e){ err.textContent = "No se pudo conectar. Probá de nuevo en un momento."; }
   });
 
   // ---------- datos ----------
   async function cargarDatos(){
     var notas = [], estado = { fuentes: [], generado: null, intervalo_min: 20 };
     try {
-      var rn = await fetch("./data/notas.json", { cache: "no-store" });
+      var rn = await fetch("./data/notas.json", { cache: "no-store", credentials: "same-origin" });
+      if (rn.status === 401) { SESION_VENCIDA = true; mostrarLogin(); return; }
       if (rn.ok) { var j = await rn.json(); if (Array.isArray(j)) notas = j; }
     } catch(e){}
     try {
@@ -511,7 +513,9 @@
     document.getElementById("login").hidden = true;
     document.getElementById("app").hidden = false;
     aplicarTema();
+    SESION_VENCIDA = false;
     await cargarDatos();
+    if (SESION_VENCIDA) { mostrarLogin(); return; }
     pintarMedioChecks();
     pintarSistema();
     render();
@@ -536,10 +540,13 @@
     }, 30*1000);
   }
 
-  function iniciar(){
+  async function iniciar(){
     aplicarTema();
     var ok = false;
-    try { ok = !HASHES.length || hashConocido(localStorage.getItem("mp_ok")); } catch(e){ ok = !HASHES.length; }
+    try {
+      var r = await fetch("./api/sesion", { cache: "no-store", credentials: "same-origin" });
+      ok = r.ok;
+    } catch(e){}
     if (ok) arrancarPanel(); else mostrarLogin();
   }
 
