@@ -1,13 +1,13 @@
-"""Genera el hash de un acceso (usuario + contraseña) para ``docs/clave.js``.
+"""Genera el hash de un acceso (usuario + contraseña) para el Worker del sitio.
 
 Uso:
-    cd sitio/scraper
-    python -m monitoreo.hash_clave <usuario> "<contraseña>"
+    cd scraper
+    python -m monitoreo.hash_clave <usuario>      (pide la contraseña sin mostrarla)
 
 El hash es  sha256("monitoreo-prensa-zona-oeste|<usuario>|<contraseña>")  con el
-usuario en minúsculas. La contraseña nunca se guarda; en el sitio solo queda su
-hash. Es una barrera simple para uso interno, no una protección fuerte: el
-archivo de noticias es un JSON estático y quien tenga su URL puede leerlo igual.
+usuario en minúsculas. La contraseña nunca se guarda: su hash va en el secret
+PANEL_USUARIOS del Worker del sitio (Cloudflare), que valida el acceso en el
+servidor. No se publica en ningún archivo.
 """
 
 from __future__ import annotations
@@ -24,15 +24,26 @@ def hash_de(usuario: str, clave: str) -> str:
 
 
 def main() -> int:
-    if len(sys.argv) != 3 or not sys.argv[1] or not sys.argv[2]:
-        print('Uso: python -m monitoreo.hash_clave <usuario> "<contraseña>"', file=sys.stderr)
+    # Forma recomendada: solo el usuario; la contraseña se pide sin mostrarla y
+    # no queda en el historial de la terminal.
+    if len(sys.argv) == 2 and sys.argv[1].strip():
+        import getpass
+
+        clave = getpass.getpass("Contraseña (no se muestra): ")
+        if not clave or clave != getpass.getpass("Repetila: "):
+            print("Las contraseñas no coinciden o están vacías.", file=sys.stderr)
+            return 1
+    elif len(sys.argv) == 3 and sys.argv[1] and sys.argv[2]:
+        clave = sys.argv[2]
+    else:
+        print("Uso: python -m monitoreo.hash_clave <usuario>", file=sys.stderr)
         return 2
     usuario = sys.argv[1].strip().lower()
-    h = hash_de(usuario, sys.argv[2])
+    h = hash_de(usuario, clave)
     print()
-    print("Pegá / reemplazá esta línea en la lista window.CLAVE_HASHES de docs/clave.js:")
+    print("Agregá este hash al secret PANEL_USUARIOS del Worker del sitio (separado por coma):")
     print()
-    print(f'  "{h}", // {usuario}')
+    print(f"  {h}   ({usuario})")
     print()
     return 0
 
