@@ -11,9 +11,10 @@ name: Actualizar noticias
 #   SITIO_URL              URL del sitio publicado, sin barra final
 #   CLOUDFLARE_API_TOKEN   token de Cloudflare con permiso "Edit Cloudflare Workers"
 #   CLOUDFLARE_ACCOUNT_ID  id de la cuenta de Cloudflare
+#   SITIO_CLAVE_LECTURA    la misma clave que el secret CLAVE_LECTURA del Worker del sitio
+#                          (permite leer las noticias publicadas sin iniciar sesión)
 # Opcionales:
 #   PUSH_WORKER_URL, PUSH_EMIT_KEY              avisos push inmediatos
-#   CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET si el sitio queda detrás de Cloudflare Access
 
 on:
   # El ritmo lo marca el Worker de avisos (workflow_dispatch cada ~15 min).
@@ -77,8 +78,7 @@ jobs:
         if: ${{ !inputs.desde_cero }}
         env:
           SITIO_URL: ${{ secrets.SITIO_URL }}
-          CF_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CLAVE_LECTURA: ${{ secrets.SITIO_CLAVE_LECTURA }}
         run: |
           if [ -z "$SITIO_URL" ]; then
             echo "Falta el secret SITIO_URL."
@@ -86,8 +86,8 @@ jobs:
           fi
           base="${SITIO_URL%/}"
           hdr=()
-          if [ -n "$CF_ID" ] && [ -n "$CF_SECRET" ]; then
-            hdr=(-H "CF-Access-Client-Id: $CF_ID" -H "CF-Access-Client-Secret: $CF_SECRET")
+          if [ -n "$CLAVE_LECTURA" ]; then
+            hdr=(-H "X-Clave-Lectura: $CLAVE_LECTURA")
           fi
           mkdir -p docs/data
           # Sin el historial actual NO se publica nada: se perderían las notas viejas.
