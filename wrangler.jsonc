@@ -1,7 +1,16 @@
 {
-  "name": "moron-noticias",
+  "name": "noticias-2026",
   "compatibility_date": "2025-01-01",
+  // El Worker controla el acceso a /data/ y después entrega los archivos de docs/.
+  "main": "worker/sitio.js",
+  // Dirección principal (<nombre>.<cuenta>.workers.dev).
+  "workers_dev": true,
+  // Sin direcciones de vista previa por versión.
+  "preview_urls": false,
   "assets": {
-    "directory": "./docs"
+    "directory": "./docs",
+    "binding": "ASSETS",
+    // Todo pedido pasa primero por el Worker: si no, /data/ se serviría sin control.
+    "run_worker_first": true
   }
 }

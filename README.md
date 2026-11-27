@@ -1,90 +1,53 @@
-# Monitoreo de Prensa Zona Oeste — versión GitHub Pages
+# Panel de noticias
 
-Página interna de la Secretaría: muestra las noticias de los medios de la zona
-oeste (y de algunos nacionales) que mencionan al **Municipio de Morón** y que
-además tocan a los funcionarios o ejes temáticos que se siguen de cerca.
+Panel web estático (`docs/`) más un scraper en Python (`scraper/`) que corre en
+GitHub Actions y publica el resultado en Cloudflare.
 
-- **No hay servidor ni base de datos.** GitHub Actions corre el scraper cada ~30 min
-  y deja el resultado en `docs/data/notas.json`.
-- **GitHub Pages** publica la carpeta `docs/` como sitio web.
-- El acceso tiene una **clave compartida** (barrera simple para uso interno, no
-  seguridad fuerte: el `notas.json` es un archivo público).
+La lista de fuentes y de términos **no está en este repositorio**: se carga en
+cada corrida desde un secret. Los datos generados tampoco se guardan acá: se
+publican directo en el sitio.
 
 ## Estructura
 
 ```
-.github/workflows/actualizar.yml   cron: corre el scraper y publica docs/data/
-scraper/                           código Python del scraper
-  config/monitoreo.yaml            medios y términos (Nivel A / Nivel B)
-  monitoreo/                       filtrado, lectores de medios, build.py
-  tests/
-docs/                              lo que publica GitHub Pages / Cloudflare Pages
-  index.html                       el panel (lee ./data/notas.json)
-  clave.js                         hash de la clave de acceso
-  sw.js                            service worker (notificaciones push)
-  push-config.js                   clave pública VAPID + URL del Worker (se completa al desplegar)
-  manifest.webmanifest             para "agregar a la pantalla de inicio"
-  data/notas.json                  noticias (lo regenera el workflow)
-  data/estado.json                 estado de cada fuente
+.github/workflows/actualizar.yml   corre el scraper y publica en Cloudflare
+scraper/monitoreo/                 filtrado, lectores, build.py
+docs/                              el panel (lo sirve Cloudflare)
+wrangler.jsonc                     configuración de publicación
 ```
 
-## Notificaciones push (opcional)
+## Secrets del repositorio
 
-El panel ya avisa mientras la pestaña está abierta. Para que el aviso llegue
-**aunque la pestaña esté cerrada** (celular y computadora con el navegador
-encendido) hace falta desplegar un Worker de Cloudflare: ver `push-worker/README.md`.
-Mientras `docs/push-config.js` esté vacío, el panel usa solo el aviso con la
-pestaña abierta.
+Settings → Secrets and variables → Actions → New repository secret:
 
-## Publicar (una sola vez)
+| Nombre | Contenido |
+|---|---|
+| `MONITOREO_YAML` | contenido completo del archivo de configuración (fuentes y términos) |
+| `SITIO_URL` | URL del sitio publicado, sin barra final |
+| `CLOUDFLARE_API_TOKEN` | token de Cloudflare (plantilla "Edit Cloudflare Workers") |
+| `CLOUDFLARE_ACCOUNT_ID` | id de la cuenta de Cloudflare |
+| `SITIO_CLAVE_LECTURA` | la misma clave que el secret `CLAVE_LECTURA` del Worker del sitio |
+| `PUSH_WORKER_URL`, `PUSH_EMIT_KEY` | opcionales: avisos push |
 
-1. Crear un repositorio en GitHub y subir el contenido de esta carpeta a la raíz.
-2. En **Settings → Pages**: *Source* = **Deploy from a branch**, rama `main`,
-   carpeta **`/docs`**. Guardar. A los minutos queda la URL
-   `https://<usuario>.github.io/<repo>/`.
-3. En **Settings → Actions → General**: en *Workflow permissions*, dejar
-   **Read and write permissions** (para que el bot pueda publicar el `notas.json`).
-4. En la pestaña **Actions**, abrir "Actualizar noticias" y correrlo una vez a
-   mano (*Run workflow*) para tener noticias desde el arranque. Después se ejecuta
-   solo (ver más abajo).
+## Acceso al panel
 
-## Frecuencia de actualización
+El Worker del sitio (`worker/sitio.js`) valida usuario y contraseña en el
+servidor y solo entrega los datos (`/data/`) con una sesión iniciada o con la
+clave de lectura. Sus secrets se cargan en Cloudflare (Worker → Settings →
+Variables and Secrets): `PANEL_USUARIOS`, `SESION_SECRETO` y `CLAVE_LECTURA`.
 
-Cada corrida del workflow no es una sola pasada: es un **ciclo de ~50 minutos**
-que scrapea, espera 10 minutos y repite. Al terminar, el `schedule` (cada 15 min)
-arranca la siguiente. Entre eso y `concurrency`, siempre hay una corrida activa y
-el hueco entre ciclos es chico. Resultado: noticias frescas cada ~10 minutos, sin
-tokens ni configuración extra.
+## Cambiar fuentes o términos
 
-Requiere que el repo sea **público** (así los minutos de GitHub Actions son
-ilimitados y gratis; con un repo privado el ciclo continuo agotaría la cuota).
+Editar la copia local del archivo de configuración, copiar todo su contenido y
+reemplazar el valor del secret `MONITOREO_YAML`. La próxima corrida ya lo usa.
 
-## Cambiar la clave de acceso
+## Agregar o cambiar un acceso
 
 ```bash
 cd scraper
-python -m monitoreo.hash_clave "la-nueva-clave"
+python -m monitoreo.hash_clave <usuario>
 ```
 
-Pegar el valor que imprime en `docs/clave.js` y subir el cambio. Todos los
-dispositivos vuelven a pedir la clave una vez.
-
-## Cambiar los medios o los términos
-
-Editar `scraper/config/monitoreo.yaml` y subir el cambio. La próxima corrida del
-workflow ya usa la lista nueva.
-
-## Probar localmente
-
-```bash
-cd scraper
-pip install -r requirements.txt
-python -m monitoreo.build          # genera ../docs/data/*.json
-pytest -q                          # pruebas
-
-cd ../docs
-python -m http.server 8000         # abrir http://localhost:8000
-```
-
-> Nota: la validación de la clave usa Web Crypto, que solo funciona por
-> `https://` o `http://localhost` (no abriendo el `index.html` como archivo).
+Agregar el hash que imprime al secret `PANEL_USUARIOS` del Worker del sitio
+(separado por coma) o reemplazar el del usuario que cambia. No hace falta
+subir nada al repo.
