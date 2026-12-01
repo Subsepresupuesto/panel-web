@@ -91,8 +91,13 @@ jobs:
           fi
           mkdir -p docs/data
           # Sin el historial actual NO se publica nada: se perderían las notas viejas.
-          if ! curl -fsS --retry 3 "${hdr[@]}" -o docs/data/notas.json "$base/data/notas.json" 2>/dev/null; then
-            echo "No se pudo leer el notas.json publicado. Se cancela para no perder el historial."
+          codigo=$(curl -sS --retry 3 "${hdr[@]}" -o docs/data/notas.json -w "%{http_code}" "$base/data/notas.json" 2>/dev/null || echo "000")
+          if [ "$codigo" = "401" ]; then
+            echo "::error title=El sitio no reconoce la clave de lectura::El Worker noticias-2026 perdió sus secrets en Cloudflare (o CLAVE_LECTURA no coincide con SITIO_CLAVE_LECTURA). Volver a cargar PANEL_USUARIOS, SESION_SECRETO y CLAVE_LECTURA en Cloudflare. No se perdió el historial."
+            exit 1
+          fi
+          if [ "$codigo" != "200" ]; then
+            echo "No se pudo leer el notas.json publicado (HTTP $codigo). Se cancela para no perder el historial."
             exit 1
           fi
           if ! python -c "import json,sys; d=json.load(open('docs/data/notas.json',encoding='utf-8')); sys.exit(0 if isinstance(d,list) else 1)" 2>/dev/null; then
@@ -129,6 +134,25 @@ jobs:
             exit 1
           fi
           echo "Publicado."
+
+      - name: Verificar el sitio publicado
+        env:
+          SITIO_URL: ${{ secrets.SITIO_URL }}
+          CLAVE_LECTURA: ${{ secrets.SITIO_CLAVE_LECTURA }}
+        run: |
+          base="${SITIO_URL%/}"
+          sleep 5
+          sin=$(curl -sS -o /dev/null -w "%{http_code}" "$base/data/notas.json" 2>/dev/null || echo "000")
+          con=$(curl -sS -o /dev/null -w "%{http_code}" -H "X-Clave-Lectura: $CLAVE_LECTURA" "$base/data/notas.json" 2>/dev/null || echo "000")
+          if [ "$sin" = "200" ]; then
+            echo "::error title=Las noticias quedaron públicas::Se puede leer notas.json sin sesión. Probablemente otra publicación (por ejemplo una conexión de Builds de Cloudflare a otro repo) reemplazó al Worker del sitio."
+            exit 1
+          fi
+          if [ "$con" != "200" ]; then
+            echo "::error title=El sitio perdió sus claves::Después de publicar, el sitio no acepta la clave de lectura (HTTP $con). Revisar en Cloudflare que noticias-2026 tenga PANEL_USUARIOS, SESION_SECRETO y CLAVE_LECTURA."
+            exit 1
+          fi
+          echo "Sitio verificado: protegido y con sus claves."
 
       - name: Avisar (push)
         env:
